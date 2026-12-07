@@ -49,6 +49,11 @@ public class AdManager {
         this.bannerContainer = bannerContainer;
     }
 
+    /**
+     * Requests the latest UMP consent information and shows the consent form if one is
+     * required. AdMob is initialized as soon as consent allows ads. If consent was stored
+     * in an earlier session, initialization starts immediately.
+     */
     public void initialize() {
         ConsentRequestParameters params = new ConsentRequestParameters.Builder()
                 .setTagForUnderAgeOfConsent(false)
@@ -143,6 +148,10 @@ public class AdManager {
         return AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(activity, adWidthDp);
     }
 
+    /**
+     * Loads an interstitial ad in the background when none is cached and ads are permitted.
+     * Does nothing while a load is already in progress.
+     */
     public void preloadInterstitial() {
         if (isLoadingInterstitial || interstitialAd != null) return;
         if (consentInformation != null && !consentInformation.canRequestAds()) return;
@@ -206,18 +215,29 @@ public class AdManager {
         }
     }
 
+    /**
+     * Sets the ad container background to match the current theme.
+     *
+     * @param isDark {@code true} for the dark theme, {@code false} for the light theme
+     */
     public void updateBannerBackground(boolean isDark) {
         if (bannerContainer != null) {
             bannerContainer.setBackgroundColor(Color.parseColor(isDark ? "#0A1220" : "#E8EEF5"));
         }
     }
 
+    /**
+     * Returns whether UMP requires a privacy options entry point for this user.
+     *
+     * @return {@code true} if the privacy options status is {@code REQUIRED}
+     */
     public boolean isPrivacyOptionsRequired() {
         return consentInformation != null
                 && consentInformation.getPrivacyOptionsRequirementStatus()
                 == ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED;
     }
 
+    /** Opens the UMP privacy options form on the UI thread. */
     public void showPrivacyOptionsForm() {
         activity.runOnUiThread(() -> UserMessagingPlatform.showPrivacyOptionsForm(
                 activity,
@@ -229,18 +249,21 @@ public class AdManager {
         ));
     }
 
+    /** Resumes the banner ad. Call from the host activity's {@code onResume}. */
     public void onResume() {
         if (bannerAdView != null) {
             bannerAdView.resume();
         }
     }
 
+    /** Pauses the banner ad. Call from the host activity's {@code onPause}. */
     public void onPause() {
         if (bannerAdView != null) {
             bannerAdView.pause();
         }
     }
 
+    /** Destroys the banner ad and drops the cached interstitial. */
     public void onDestroy() {
         if (bannerAdView != null) {
             bannerAdView.destroy();

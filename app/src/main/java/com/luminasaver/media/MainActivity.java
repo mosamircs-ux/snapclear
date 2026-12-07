@@ -28,6 +28,21 @@ import org.json.JSONObject;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/**
+ * Single-screen host for the Lumina Saver UI.
+ *
+ * <p>Hosts a full-screen {@link WebView} that loads the bundled web UI from
+ * {@code assets/www/index.html}, and exposes a {@link NativeBridge} to that page as
+ * {@code window.LuminaNative}. This activity also handles:
+ * <ul>
+ *   <li>Edge-to-edge insets so system bars never overlap the UI or the ad banner.</li>
+ *   <li>Syncing the system bar and ad banner colors with the web theme.</li>
+ *   <li>Back navigation through WebView history.</li>
+ *   <li>Opening non-file links in the external browser.</li>
+ *   <li>Handling {@code ACTION_SEND} share intents that contain a media URL.</li>
+ *   <li>Forwarding lifecycle events to {@link AdManager}.</li>
+ * </ul>
+ */
 public class MainActivity extends AppCompatActivity implements NativeBridge.HostCallback {
 
     private LinearLayout rootContainer;
@@ -38,6 +53,12 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
 
     private static final String INDEX_URL = "file:///android_asset/www/index.html";
 
+    /**
+     * Builds the UI and WebView, registers the {@code LuminaNative} JavaScript bridge,
+     * starts ad consent and initialization, then processes any incoming share intent.
+     *
+     * @param savedInstanceState the previously saved state, or {@code null}
+     */
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -127,6 +148,15 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         handleIncomingIntent(intent);
     }
 
+    /**
+     * Routes an {@code ACTION_SEND} share intent that contains a media URL.
+     *
+     * <p>If the web UI is already loaded, the URL is passed to {@code window.handleExternalUrl}.
+     * Otherwise the index page is loaded with a {@code shared_url} query parameter, which
+     * {@code app.js} reads on startup. Intents without a URL leave the current page unchanged.
+     *
+     * @param intent the incoming intent, which may be {@code null}
+     */
     private void handleIncomingIntent(Intent intent) {
         String targetUrl = INDEX_URL;
 
@@ -155,6 +185,12 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         }
     }
 
+    /**
+     * Returns the first {@code http://} or {@code https://} URL found in the text.
+     *
+     * @param text the shared text, which may be {@code null}
+     * @return the first matching URL, or {@code null} if none is found
+     */
     private String extractUrl(String text) {
         if (text == null) return null;
         Pattern pattern = Pattern.compile("(https?://[\\w\\d:#@%/;$()~_?\\+-=\\\\\\.&]+)");
@@ -162,6 +198,12 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         return matcher.find() ? matcher.group(1) : null;
     }
 
+    /**
+     * Applies the dark or light palette to the root container, the WebView, the ad banner
+     * area, and the status and navigation bar icons.
+     *
+     * @param isDark {@code true} for the dark theme, {@code false} for the light theme
+     */
     private void applySystemBarTheme(boolean isDark) {
         int bgColor = Color.parseColor(isDark ? "#060B14" : "#F4F7FA");
         if (rootContainer != null) rootContainer.setBackgroundColor(bgColor);
@@ -175,11 +217,20 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         }
     }
 
+    /**
+     * Called by {@link NativeBridge} when the web UI switches theme.
+     *
+     * @param isDark {@code true} for the dark theme, {@code false} for the light theme
+     */
     @Override
     public void onThemeChanged(boolean isDark) {
         applySystemBarTheme(isDark);
     }
 
+    /**
+     * Notifies the ad layer that a save finished, so a frequency-capped interstitial
+     * can be shown.
+     */
     @Override
     public void onDownloadCompletedForAd() {
         if (adManager != null) {
@@ -187,11 +238,18 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         }
     }
 
+    /**
+     * Reports whether the UMP privacy options entry point must be offered (for example, to
+     * EEA and UK users). The web UI uses this to show the "Manage Ad Consent" card.
+     *
+     * @return {@code true} if a privacy options form is required
+     */
     @Override
     public boolean isPrivacyOptionsRequired() {
         return adManager != null && adManager.isPrivacyOptionsRequired();
     }
 
+    /** Opens the UMP privacy options form so the user can change ad consent. */
     @Override
     public void openPrivacyOptionsForm() {
         if (adManager != null) {
@@ -199,18 +257,24 @@ public class MainActivity extends AppCompatActivity implements NativeBridge.Host
         }
     }
 
+    /** Resumes the banner ad when the activity returns to the foreground. */
     @Override
     protected void onResume() {
         super.onResume();
         if (adManager != null) adManager.onResume();
     }
 
+    /** Pauses the banner ad when the activity leaves the foreground. */
     @Override
     protected void onPause() {
         if (adManager != null) adManager.onPause();
         super.onPause();
     }
 
+    /**
+     * Releases the ad views, shuts down the native bridge's executor, and destroys the
+     * WebView so its resources are freed.
+     */
     @Override
     protected void onDestroy() {
         if (adManager != null) adManager.onDestroy();

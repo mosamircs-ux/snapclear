@@ -37,6 +37,25 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * JavaScript bridge that implements all native functionality for the web UI.
+ *
+ * <p>Injected into the WebView as {@code window.LuminaNative}. Every
+ * {@code @JavascriptInterface} method is invoked from app.js on a WebView background
+ * thread, not the UI thread. Long-running work (link inspection and saving) runs on a
+ * two-thread executor. Results are pushed back to the page by calling the global
+ * callbacks listed in app.js via {@code evaluateJavascript}.
+ *
+ * <p>Supported save modes:
+ * <ul>
+ *   <li>{@code direct_file}: streams the original file over HTTP(S) (fast path for direct links).</li>
+ *   <li>{@code audio}: yt-dlp extracts MP3 at 192K through FFmpeg.</li>
+ *   <li>{@code video}: yt-dlp downloads at the requested height, or up to 1080p for "best", and merges to MP4.</li>
+ * </ul>
+ *
+ * <p>YouTube hosts are rejected in both inspection and saving, to comply with Google Play policy.
+ * Saved files go to {@code Downloads/LuminaSaver}. The library is stored in SharedPreferences.
+ */
 public class NativeBridge {
 
     private static final String TAG = "LuminaNativeBridge";
@@ -44,6 +63,7 @@ public class NativeBridge {
     private static final String KEY_HISTORY_JSON = "items_json";
     private static final int MAX_HISTORY_ITEMS = 50;
 
+    /** Callbacks from the bridge to the hosting activity. Implemented by {@link MainActivity}. */
     public interface HostCallback {
         void onThemeChanged(boolean isDark);
         void onDownloadCompletedForAd();
@@ -64,21 +84,37 @@ public class NativeBridge {
         this.historyPrefs = activity.getSharedPreferences(PREFS_HISTORY, Context.MODE_PRIVATE);
     }
 
+    /**
+     * Returns whether the on-device yt-dlp and FFmpeg engine has finished initializing.
+     *
+     * @return {@code true} if the engine is ready
+     */
     @JavascriptInterface
     public boolean isEngineReady() {
         return LuminaSaverApp.isEngineReady();
     }
 
+    /**
+     * Returns the app version name for display on the Info tab.
+     *
+     * @return {@code BuildConfig.VERSION_NAME}
+     */
     @JavascriptInterface
     public String getAppVersion() {
         return BuildConfig.VERSION_NAME;
     }
 
+    /**
+     * Returns whether the ad privacy options card should be shown (required for EEA and UK users).
+     *
+     * @return {@code true} if UMP requires a privacy options entry point
+     */
     @JavascriptInterface
     public boolean isPrivacyOptionsRequired() {
         return hostCallback != null && hostCallback.isPrivacyOptionsRequired();
     }
 
+    /** Opens the UMP privacy options form. */
     @JavascriptInterface
     public void openPrivacySettings() {
         if (hostCallback != null) {
@@ -86,6 +122,11 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Syncs the status bar, navigation bar, and ad banner colors with the web theme.
+     *
+     * @param isDark {@code true} for the dark theme, {@code false} for the light theme
+     */
     @JavascriptInterface
     public void setSystemTheme(boolean isDark) {
         if (hostCallback != null) {
@@ -93,6 +134,11 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Returns the trimmed text of the primary clipboard item.
+     *
+     * @return the clipboard text, or an empty string if it is unavailable or not text
+     */
     @JavascriptInterface
     public String getClipboardText() {
         try {
@@ -112,16 +158,30 @@ public class NativeBridge {
         return "";
     }
 
+    /**
+     * Returns the saved library as a JSON array string, newest first. Each entry has the
+     * fields {@code id}, {@code title}, {@code filename}, {@code uri}, {@code mimeType},
+     * {@code format}, {@code size}, and {@code timestamp}.
+     *
+     * @return JSON array text, or {@code "[]"} if the library is empty
+     */
     @JavascriptInterface
     public String getDownloadHistory() {
         return historyPrefs.getString(KEY_HISTORY_JSON, "[]");
     }
 
+    /** Clears the library list. Files already saved in Downloads are not deleted. */
     @JavascriptInterface
     public void clearDownloadHistory() {
         historyPrefs.edit().putString(KEY_HISTORY_JSON, "[]").apply();
     }
 
+    /**
+     * Opens a saved file with a chooser using {@code ACTION_VIEW}.
+     *
+     * @param uriString the URI recorded when the file was saved; an empty value shows a hint toast
+     * @param mimeType  the MIME type, or {@code null} to fall back to {@code *}/any type
+     */
     @JavascriptInterface
     public void openSavedMedia(String uriString, String mimeType) {
         activity.runOnUiThread(() -> {
@@ -140,6 +200,12 @@ public class NativeBridge {
         });
     }
 
+    /**
+     * Shares a saved file with a chooser using {@code ACTION_SEND}.
+     *
+     * @param uriString the URI recorded when the file was saved; an empty value does nothing
+     * @param mimeType  the MIME type, or {@code null} to fall back to {@code *}/any type
+     */
     @JavascriptInterface
     public void shareSavedMedia(String uriString, String mimeType) {
         activity.runOnUiThread(() -> {
@@ -156,6 +222,17 @@ public class NativeBridge {
         });
     }
 
+    /**
+     * Validates a link and resolves its metadata and the output options to show.
+     *
+     * <p>Steps: validate the http(s) scheme, block YouTube hosts, and for direct media file
+     * extensions try a HEAD request first. Otherwise wait up to 45 seconds for the engine and
+     * call yt-dlp's {@code getInfo}. The result goes to {@code window.renderVideoData}, and
+     * failures go to {@code window.showAlert}.
+     *
+     * @param url  the link pasted or shared by the user
+     * @param lang {@code "ar"} for Arabic messages; any other value gives English
+     */
     @JavascriptInterface
     public void inspectUrl(String url, String lang) {
         final boolean isAr = "ar".equalsIgnoreCase(lang);
@@ -272,6 +349,17 @@ public class NativeBridge {
         });
     }
 
+    /**
+     * Starts a save job on the background executor. Progress goes to
+     * {@code window.updateNativeProgress}. Success goes to {@code window.onNativeDownloadReady}
+     * after the entry is recorded in the library. Failure goes to {@code window.onNativeDownloadFailed}.
+     *
+     * @param url        the media link to save
+     * @param formatType {@code "direct_file"}, {@code "audio"}, or {@code "video"}
+     * @param quality    for video, {@code "best"} or a maximum height such as {@code "720"}; ignored otherwise
+     * @param titleHint  preferred base name for the saved file and its library title
+     * @param lang       {@code "ar"} for Arabic messages; any other value gives English
+     */
     @JavascriptInterface
     public void startDownload(String url, String formatType, String quality, String titleHint, String lang) {
         final boolean isAr = "ar".equalsIgnoreCase(lang);
@@ -372,6 +460,15 @@ public class NativeBridge {
         });
     }
 
+    /**
+     * Sends a HEAD request to confirm that a direct media file is reachable, and reads its
+     * size and extension. This is the fast path for direct links that skips yt-dlp.
+     *
+     * @param url the direct file URL
+     * @param isAr whether to build Arabic labels
+     * @return the inspection result in the same shape as {@link #inspectUrl}, or {@code null}
+     *         on HTTP 400 and above or on any error, so the caller falls back to yt-dlp
+     */
     private JSONObject inspectDirectMediaUrl(String url, boolean isAr) {
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
@@ -434,6 +531,15 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Streams a direct file to the app cache, reporting progress from 12% to 96%, then copies
+     * it to Downloads through {@link #saveToPublicDownloads}. The cache copy is deleted in {@code finally}.
+     *
+     * @param directUrl the file URL
+     * @param ext       the file extension, without the leading dot
+     * @param titleHint preferred base name for the saved file
+     * @param isAr      whether to build Arabic messages
+     */
     private void downloadDirectFile(String directUrl, String ext, String titleHint, boolean isAr) {
         File tempFile = null;
         try {
@@ -497,6 +603,18 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Copies a file into the public {@code Downloads/LuminaSaver} folder.
+     *
+     * <p>On Android 10 and later (API 29+), the file goes through {@code MediaStore} with
+     * {@code IS_PENDING} set during the copy. On Android 7 to 9 (API 24 to 28), the file is
+     * written directly to the legacy external storage path and then scanned.
+     *
+     * @param sourceFile  the completed file in the app cache
+     * @param displayName the file name to use in Downloads
+     * @param mimeType    the MIME type to record
+     * @return the URI of the saved file, or {@code null} if the copy failed
+     */
     private Uri saveToPublicDownloads(File sourceFile, String displayName, String mimeType) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -551,6 +669,17 @@ public class NativeBridge {
         return null;
     }
 
+    /**
+     * Adds a completed save to the top of the library. The list is capped at
+     * {@link #MAX_HISTORY_ITEMS}, and older entries are dropped.
+     *
+     * @param title     the display title
+     * @param filename  the saved file name
+     * @param uri       the URI string of the saved file
+     * @param mimeType  the MIME type
+     * @param format    a short label such as {@code "MP4"} or {@code "MP3"}
+     * @param sizeBytes the file size in bytes
+     */
     private void recordHistoryItem(String title, String filename, String uri, String mimeType, String format, long sizeBytes) {
         try {
             JSONArray arr = new JSONArray(historyPrefs.getString(KEY_HISTORY_JSON, "[]"));
@@ -575,6 +704,13 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Returns whether the URL points to a YouTube host. These hosts are blocked for both
+     * inspection and saving, to comply with Google Play policy. Subdomains are blocked too.
+     *
+     * @param url the URL to check
+     * @return {@code true} if the host is youtube.com, youtu.be, youtube-nocookie.com, or youtubekids.com
+     */
     private boolean isBlockedPlatformUrl(String url) {
         try {
             String host = new URI(url).getHost();
@@ -590,6 +726,12 @@ public class NativeBridge {
         }
     }
 
+    /**
+     * Returns whether the URL path ends with a known audio or video extension.
+     *
+     * @param url the URL to check
+     * @return {@code true} for direct media file links
+     */
     private boolean isDirectMediaUrl(String url) {
         try {
             String path = new URI(url).getPath();
@@ -613,6 +755,15 @@ public class NativeBridge {
         return "Web";
     }
 
+    /**
+     * Makes a name safe for the file system. Characters that are illegal in file names are
+     * replaced with underscores. If the name is empty, a timestamped name is used. If the
+     * name has no extension, {@code fallbackExt} is appended.
+     *
+     * @param raw         the name to clean
+     * @param fallbackExt the extension to add when none is present, including the dot
+     * @return the cleaned file name
+     */
     private String sanitizeFileName(String raw, String fallbackExt) {
         String cleaned = raw.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         if (cleaned.isEmpty()) {
@@ -671,6 +822,7 @@ public class NativeBridge {
         dir.delete();
     }
 
+    /** Passes an inspection result to {@code window.renderVideoData} on the UI thread. */
     private void sendInspectResultToWeb(String jsonString) {
         activity.runOnUiThread(() ->
                 webView.evaluateJavascript("window.renderVideoData && window.renderVideoData(" + jsonString + ");", null));
@@ -688,6 +840,10 @@ public class NativeBridge {
                         null));
     }
 
+    /**
+     * Shows a confirmation toast, calls {@code window.onNativeDownloadReady}, and tells the host
+     * that a save finished so the ad layer can react. Runs on the UI thread.
+     */
     private void notifyDownloadComplete(String filename, String uriString, String mimeType, boolean isAr) {
         activity.runOnUiThread(() -> {
             Toast.makeText(activity,
@@ -710,6 +866,10 @@ public class NativeBridge {
                 webView.evaluateJavascript("window.onNativeDownloadFailed && window.onNativeDownloadFailed(" + JSONObject.quote(error) + ");", null));
     }
 
+    /**
+     * Stops the download executor and interrupts running jobs. Called from
+     * {@code MainActivity.onDestroy()}.
+     */
     public void shutdown() {
         executor.shutdownNow();
     }

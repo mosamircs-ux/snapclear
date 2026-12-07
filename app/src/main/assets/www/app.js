@@ -1,3 +1,27 @@
+/**
+ * Lumina Saver web UI controller.
+ *
+ * Runs inside the Android WebView that {@code MainActivity} loads from
+ * {@code assets/www/index.html}. It handles the Save, Library, and Info tabs, the
+ * English and Arabic (RTL) UI strings, and the light and dark themes.
+ *
+ * JavaScript-to-native calls go through {@code window.LuminaNative}, which is provided by
+ * {@code NativeBridge}:
+ *   isEngineReady(), getAppVersion(), isPrivacyOptionsRequired(), openPrivacySettings(),
+ *   setSystemTheme(isDark), getClipboardText(), getDownloadHistory(), clearDownloadHistory(),
+ *   openSavedMedia(uri, mime), shareSavedMedia(uri, mime),
+ *   inspectUrl(url, lang), startDownload(url, formatType, quality, titleHint, lang).
+ *
+ * Native-to-JavaScript callbacks are global functions that the native side invokes with
+ * evaluateJavascript:
+ *   window.renderVideoData(info), window.showAlert(message),
+ *   window.updateNativeProgress(percent, status), window.onNativeDownloadReady(filename, uri, mime),
+ *   window.onNativeDownloadFailed(message), window.handleExternalUrl(url).
+ *
+ * Persisted preferences live in localStorage: 'lumina_lang' ('en' | 'ar') and
+ * 'lumina_theme' ('dark' | 'light'). All visible strings are in the I18N table below;
+ * elements marked with data-i18n or data-i18n-placeholder are updated on language change.
+ */
 (() => {
   const I18N = {
     en: {
